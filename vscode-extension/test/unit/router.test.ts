@@ -156,6 +156,8 @@ describe.skipIf(process.platform !== 'linux')('agentmux and window focus', () =>
         hyprctl: `if [ "$1" = clients ]; then echo '${clients}'; else echo "$@" >> '${log}'; fi`,
       },
       async () => {
+        // Run by itself first: focusing hides why the program failed, this doesn't.
+        expect(execFileSync('hyprctl', ['clients', '-j'], { encoding: 'utf8' })).toContain('0xbb');
         expect(await focusWindowByClass(/^agentmux$/)).toBe(true);
         expect(execFileSync('cat', [log], { encoding: 'utf8' })).toContain('address:0xbb');
         expect(await focusWindowByClass(/^nothing$/)).toBe(false);

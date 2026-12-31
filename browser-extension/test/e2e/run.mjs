@@ -45,7 +45,8 @@ const shared = await import(
   `data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString('base64')}`
 );
 /** A key as this system shows it: Ctrl+Shift+C, or ⌃⇧C on a Mac. */
-const shownKey = (binding) => shared.formatKey(binding, process.platform === 'darwin');
+const isMac = process.platform === 'darwin';
+const shownKey = (binding) => shared.formatKey(binding, isMac);
 const { outputFiles: hubFiles } = await esbuild.build({
   stdin: { contents: `export * from '@inkspect/shared/hub';`, resolveDir: root, loader: 'ts' },
   bundle: true,
@@ -864,11 +865,13 @@ await test('pairs with VS Code and syncs bookmarks both ways', async () => {
   assert(list.groups.includes('Drawing') && list.groups.includes('Record'), JSON.stringify(list));
   // Pressing a shortcut in the search box searches for it; typing it as words works too.
   await options.focus('.shortcuts-bar input');
-  await options.keyboard.down('Control');
+  // Default keys with Ctrl are Cmd on a Mac.
+  const main = isMac ? 'Meta' : 'Control';
+  await options.keyboard.down(main);
   await options.keyboard.down('Shift');
   await options.keyboard.press('KeyC');
   await options.keyboard.up('Shift');
-  await options.keyboard.up('Control');
+  await options.keyboard.up(main);
   const searched = () =>
     options.evaluate(() => ({
       query: document.querySelector('.shortcuts-bar input').value,
@@ -878,7 +881,7 @@ await test('pairs with VS Code and syncs bookmarks both ways', async () => {
     }));
   const pressed = await until('the pressed shortcut as the search', async () => {
     const result = await searched();
-    return result.query === shownKey('ctrl+shift+c') ? result : undefined;
+    return result.query === shownKey(isMac ? 'cmd+shift+c' : 'ctrl+shift+c') ? result : undefined;
   });
   assert(pressed.rows.length > 0 && pressed.rows.length < 5, JSON.stringify(pressed));
   await options.evaluate(() => {
@@ -886,7 +889,7 @@ await test('pairs with VS Code and syncs bookmarks both ways', async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '');
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
-  await options.type('.shortcuts-bar input', 'ctrl shift c');
+  await options.type('.shortcuts-bar input', isMac ? 'cmd shift c' : 'ctrl shift c');
   const typed = await searched();
   assert(JSON.stringify(typed.rows) === JSON.stringify(pressed.rows), JSON.stringify(typed));
   await options.close();
@@ -1053,7 +1056,7 @@ await test('shortcuts: changed in the toolbar, they reach VS Code and work; VS C
       [...shadow.querySelectorAll('.menu-item')].map((m) => m.textContent).join('|'),
     ),
   );
-  assert(menu.includes('Each drawing separately') && menu.includes('Alt'), menu);
+  assert(menu.includes('Each drawing separately') && menu.includes(isMac ? '⌥' : 'Alt'), menu);
   await tab.keyboard.press('Escape');
   await tab.keyboard.press('Escape');
 
@@ -1098,10 +1101,12 @@ await test('shortcuts: changed in the toolbar, they reach VS Code and work; VS C
     }),
   );
   await until('VS Code change applied', () =>
-    inToolbar((shadow) =>
-      [...shadow.querySelectorAll('.bar button')].some((b) =>
-        b.getAttribute('aria-label')?.includes('Ctrl+Alt+Y'),
-      ),
+    inToolbar(
+      (shadow, key) =>
+        [...shadow.querySelectorAll('.bar button')].some((b) =>
+          b.getAttribute('aria-label')?.includes(key),
+        ),
+      shownKey('ctrl+alt+y'),
     ),
   );
 });
