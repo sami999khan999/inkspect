@@ -128,7 +128,10 @@ describe.skipIf(process.platform !== 'linux')('agentmux and window focus', () =>
     try {
       await body(dir);
     } finally {
-      process.env = saved;
+      // Key by key: in a Vitest worker on Node 24.24, programs are started without the changes
+      // made to a process.env that was replaced whole.
+      for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
+      Object.assign(process.env, saved);
     }
   }
 
@@ -156,6 +159,8 @@ describe.skipIf(process.platform !== 'linux')('agentmux and window focus', () =>
         hyprctl: `if [ "$1" = clients ]; then echo '${clients}'; else echo "$@" >> '${log}'; fi`,
       },
       async () => {
+        // Run by itself first: focusing hides why the program failed, this doesn't.
+        expect(execFileSync('hyprctl', ['clients', '-j'], { encoding: 'utf8' })).toContain('0xbb');
         expect(await focusWindowByClass(/^agentmux$/)).toBe(true);
         expect(execFileSync('cat', [log], { encoding: 'utf8' })).toContain('address:0xbb');
         expect(await focusWindowByClass(/^nothing$/)).toBe(false);
@@ -178,8 +183,13 @@ describe.skipIf(process.platform !== 'linux')('agentmux and window focus', () =>
       const socket = `inkspect-test-${process.pid}`;
       const log = join(temp(), 'agentmux-calls');
       const bin = temp();
-      // The "agent": a program named claude that echoes what it gets.
-      execFileSync('ln', ['-s', '/bin/cat', join(bin, 'claude')]);
+      // The "agent": a program named claude that echoes what it gets. A Node script,
+      // like the real one, not a link to cat: Ubuntu 26.04's cat refuses another name.
+      writeFileSync(
+        join(bin, 'claude'),
+        '#!/usr/bin/env node\nprocess.stdin.pipe(process.stdout);\n',
+      );
+      chmodSync(join(bin, 'claude'), 0o755);
       const tmux = `tmux -L ${socket} -f /dev/null`;
       await withPrograms(
         {

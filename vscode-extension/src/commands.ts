@@ -203,6 +203,7 @@ export function registerCommands(services: Services): vscode.Disposable {
           ?.all()
           .map((item) => contextTray()!.view(item)) ?? [],
       agents: getAgentTerminals().targets(),
+      offering: sendFlow()?.offering ?? false,
       offer: sendFlow()?.lastOffer && {
         ...sendFlow()!.lastOffer!,
         images: sendFlow()!.lastOffer!.images.length,

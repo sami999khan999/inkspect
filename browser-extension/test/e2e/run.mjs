@@ -32,7 +32,7 @@ const extension = join(root, 'dist', 'chrome-test');
 // The shared protocol and merge code, bundled for Node.
 const { outputFiles } = await esbuild.build({
   stdin: {
-    contents: `export * from '@inkspect/shared/bridge'; export * from '@inkspect/shared/bookmarkSync';`,
+    contents: `export * from '@inkspect/shared/bridge'; export * from '@inkspect/shared/bookmarkSync'; export { formatKey } from '@inkspect/shared/shortcuts';`,
     resolveDir: root,
     loader: 'ts',
   },
@@ -44,6 +44,9 @@ const { outputFiles } = await esbuild.build({
 const shared = await import(
   `data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString('base64')}`
 );
+/** A key as this system shows it: Ctrl+Shift+C, or ⌃⇧C on a Mac. */
+const isMac = process.platform === 'darwin';
+const shownKey = (binding) => shared.formatKey(binding, isMac);
 const { outputFiles: hubFiles } = await esbuild.build({
   stdin: { contents: `export * from '@inkspect/shared/hub';`, resolveDir: root, loader: 'ts' },
   bundle: true,
@@ -378,9 +381,15 @@ await test('the toolbar floats over the page, and its handle drags it on a sprin
   // The page isn't moved: no margin above it, its sticky header where it was.
   assert(page.margin === '0px' && page.header === '0px', JSON.stringify(page));
   // As wide as its buttons, centered near the top.
-  const start = await settled('the toolbar in place');
-  const centered = Math.abs(start.x + start.width / 2 - page.innerWidth / 2) < 2;
-  assert(start.width < page.innerWidth - 100 && centered && start.y < 40, JSON.stringify(start));
+  // Its width can still change as it opens; it then moves to the new center, a moment later.
+  let start;
+  await until('the toolbar centered', async () => {
+    start = await settled('the toolbar in place');
+    return Math.abs(start.x + start.width / 2 - page.innerWidth / 2) < 2;
+  }).catch((error) => {
+    throw new Error(`${error.message}: ${JSON.stringify(start)}`);
+  });
+  assert(start.width < page.innerWidth - 100 && start.y < 40, JSON.stringify(start));
   // On whole pixels, and not on a layer of its own: text there would be resampled (blurry).
   const placed = await inToolbar((shadow) => {
     const style = getComputedStyle(shadow.querySelector('.float'));
@@ -862,11 +871,13 @@ await test('pairs with VS Code and syncs bookmarks both ways', async () => {
   assert(list.groups.includes('Drawing') && list.groups.includes('Record'), JSON.stringify(list));
   // Pressing a shortcut in the search box searches for it; typing it as words works too.
   await options.focus('.shortcuts-bar input');
-  await options.keyboard.down('Control');
+  // Default keys with Ctrl are Cmd on a Mac.
+  const main = isMac ? 'Meta' : 'Control';
+  await options.keyboard.down(main);
   await options.keyboard.down('Shift');
   await options.keyboard.press('KeyC');
   await options.keyboard.up('Shift');
-  await options.keyboard.up('Control');
+  await options.keyboard.up(main);
   const searched = () =>
     options.evaluate(() => ({
       query: document.querySelector('.shortcuts-bar input').value,
@@ -876,7 +887,7 @@ await test('pairs with VS Code and syncs bookmarks both ways', async () => {
     }));
   const pressed = await until('the pressed shortcut as the search', async () => {
     const result = await searched();
-    return result.query === 'Ctrl+Shift+C' ? result : undefined;
+    return result.query === shownKey(isMac ? 'cmd+shift+c' : 'ctrl+shift+c') ? result : undefined;
   });
   assert(pressed.rows.length > 0 && pressed.rows.length < 5, JSON.stringify(pressed));
   await options.evaluate(() => {
@@ -884,7 +895,7 @@ await test('pairs with VS Code and syncs bookmarks both ways', async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '');
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
-  await options.type('.shortcuts-bar input', 'ctrl shift c');
+  await options.type('.shortcuts-bar input', isMac ? 'cmd shift c' : 'ctrl shift c');
   const typed = await searched();
   assert(JSON.stringify(typed.rows) === JSON.stringify(pressed.rows), JSON.stringify(typed));
   await options.close();
@@ -1010,7 +1021,10 @@ await test('shortcuts: changed in the toolbar, they reach VS Code and work; VS C
   await tab.keyboard.up('Alt');
   await tab.keyboard.up('Control');
   await until('the pressed key searched for', () =>
-    inToolbar((shadow) => shadow.querySelector('.shortcuts-bar input')?.value === 'Ctrl+Alt+X'),
+    inToolbar(
+      (shadow, key) => shadow.querySelector('.shortcuts-bar input')?.value === key,
+      shownKey('ctrl+alt+x'),
+    ),
   );
   assert(!(await inToolbar((shadow) => !!shadow.querySelector('.draw-toolbar'))), 'draw ran');
   // ...and so is the browser's own toolbar key, which the page never sees (the background passes
@@ -1020,7 +1034,10 @@ await test('shortcuts: changed in the toolbar, they reach VS Code and work; VS C
     tabId,
   );
   await until('the toolbar key searched for', () =>
-    inToolbar((shadow) => shadow.querySelector('.shortcuts-bar input')?.value === 'Alt+Shift+K'),
+    inToolbar(
+      (shadow, key) => shadow.querySelector('.shortcuts-bar input')?.value === key,
+      shownKey('alt+shift+k'),
+    ),
   );
   assert(await inToolbar((shadow) => !!shadow.querySelector('.bar')), 'the toolbar closed');
   // And works on the page, as does the drawing toolbar's Screenshot menu key (with its keys shown).
@@ -1045,7 +1062,7 @@ await test('shortcuts: changed in the toolbar, they reach VS Code and work; VS C
       [...shadow.querySelectorAll('.menu-item')].map((m) => m.textContent).join('|'),
     ),
   );
-  assert(menu.includes('Each drawing separately') && menu.includes('Alt'), menu);
+  assert(menu.includes('Each drawing separately') && menu.includes(isMac ? '⌥' : 'Alt'), menu);
   await tab.keyboard.press('Escape');
   await tab.keyboard.press('Escape');
 
@@ -1090,10 +1107,12 @@ await test('shortcuts: changed in the toolbar, they reach VS Code and work; VS C
     }),
   );
   await until('VS Code change applied', () =>
-    inToolbar((shadow) =>
-      [...shadow.querySelectorAll('.bar button')].some((b) =>
-        b.getAttribute('aria-label')?.includes('Ctrl+Alt+Y'),
-      ),
+    inToolbar(
+      (shadow, key) =>
+        [...shadow.querySelectorAll('.bar button')].some((b) =>
+          b.getAttribute('aria-label')?.includes(key),
+        ),
+      shownKey('ctrl+alt+y'),
     ),
   );
 });
@@ -1433,359 +1452,370 @@ await realBrowser.close();
 // a VS Code window without pairing.
 // ---------------------------------------------------------------------------------------------
 
-await test('links through the browser helper, without pairing', async () => {
-  // A short folder: Unix socket paths are limited to about 100 bytes.
-  const home = mkdtempSync(join(tmpdir(), 'ink-'));
-  const hubDir = join(home, 'hub');
-  const profile = join(home, 'profile');
-  const hubScript = join(home, 'hub.js');
-  await esbuild.build({
-    entryPoints: [join(root, '..', 'vscode-extension', 'src', 'hub', 'main.ts')],
-    outfile: hubScript,
-    bundle: true,
-    platform: 'node',
-    format: 'cjs',
-    logLevel: 'warning',
-  });
-  const launcher = join(home, 'inkspect-hub');
-  writeFileSync(
-    launcher,
-    // Its own state and data too: the machine's hub state (last project, sites) must not leak in.
-    `#!/bin/sh\nINKSPECT_HUB_DIR='${hubDir}' XDG_STATE_HOME='${home}/state' XDG_DATA_HOME='${home}/data' INKSPECT_HUB_IDLE_MS=3000 INKSPECT_TMUX_SOCKETS= exec '${process.execPath}' '${hubScript}' "$@"\n`,
-    { mode: 0o755 },
-  );
-  // Chrome reads user-level hosts from the profile's NativeMessagingHosts folder.
-  mkdirSync(join(profile, 'NativeMessagingHosts'), { recursive: true });
-  const { CHROME_EXTENSION_ID, HUB_HOST_NAME } = hub;
-  writeFileSync(
-    join(profile, 'NativeMessagingHosts', `${HUB_HOST_NAME}.json`),
-    JSON.stringify({
-      name: HUB_HOST_NAME,
-      description: 'test',
-      path: launcher,
-      type: 'stdio',
-      allowed_origins: [`chrome-extension://${CHROME_EXTENSION_ID}/`],
-    }),
-  );
-  const helperBrowser = await puppeteer.launch({
-    executablePath: await chromePath(),
-    headless: true,
-    pipe: true,
-    enableExtensions: true,
-    userDataDir: profile,
-    args: ['--no-first-run'],
-  });
-  let vscode;
-  try {
-    const id = await helperBrowser.installExtension(extension);
-    assert(id === CHROME_EXTENSION_ID, `the manifest key gives ${id}`);
-    const helperWorker = await (
-      await helperBrowser.waitForTarget(
-        (t) => t.type() === 'service_worker' && t.url().startsWith(`chrome-extension://${id}/`),
-      )
-    ).worker();
-    // The browser starts the hub; with no VS Code window yet, it says so.
-    await until('the hub to start', () => existsSync(join(hubDir, 'hub.token')));
-    await until('the status from the helper', () =>
-      helperWorker.evaluate(() => {
-        const status = globalThis.__inkspectTest.bridgeStatus();
-        return status.via === 'hub' && status.state === 'offline' ? status : undefined;
+// The helper has no Windows version yet (plans/open-issues.md): no registry entry, no named pipe.
+// Browsers there use the WebSocket link, which the tests above cover.
+const hasHelper = process.platform !== 'win32';
+if (!hasHelper) console.log('  - links through the browser helper: not built for Windows yet');
+if (hasHelper)
+  await test('links through the browser helper, without pairing', async () => {
+    // A short folder: Unix socket paths are limited to about 100 bytes.
+    const home = mkdtempSync(join(tmpdir(), 'ink-'));
+    const hubDir = join(home, 'hub');
+    const profile = join(home, 'profile');
+    const hubScript = join(home, 'hub.js');
+    await esbuild.build({
+      entryPoints: [join(root, '..', 'vscode-extension', 'src', 'hub', 'main.ts')],
+      outfile: hubScript,
+      bundle: true,
+      platform: 'node',
+      format: 'cjs',
+      logLevel: 'warning',
+    });
+    const launcher = join(home, 'inkspect-hub');
+    writeFileSync(
+      launcher,
+      // Its own state and data too: the machine's hub state (last project, sites) must not leak in.
+      `#!/bin/sh\nINKSPECT_HUB_DIR='${hubDir}' XDG_STATE_HOME='${home}/state' XDG_DATA_HOME='${home}/data' INKSPECT_HUB_IDLE_MS=3000 INKSPECT_TMUX_SOCKETS= exec '${process.execPath}' '${hubScript}' "$@"\n`,
+      { mode: 0o755 },
+    );
+    // Chrome reads user-level hosts from the profile's NativeMessagingHosts folder.
+    mkdirSync(join(profile, 'NativeMessagingHosts'), { recursive: true });
+    const { CHROME_EXTENSION_ID, HUB_HOST_NAME } = hub;
+    writeFileSync(
+      join(profile, 'NativeMessagingHosts', `${HUB_HOST_NAME}.json`),
+      JSON.stringify({
+        name: HUB_HOST_NAME,
+        description: 'test',
+        path: launcher,
+        type: 'stdio',
+        allowed_origins: [`chrome-extension://${CHROME_EXTENSION_ID}/`],
       }),
     );
-    // A VS Code window connects to the hub and answers the browser's hello.
-    vscode = createConnection(join(hubDir, 'hub.sock'));
-    await new Promise((resolve) => vscode.once('connect', resolve));
-    const frame = (message) => {
-      const body = Buffer.from(JSON.stringify({ v: 1, ...message }));
-      const head = Buffer.alloc(4);
-      head.writeUInt32LE(body.length);
-      return Buffer.concat([head, body]);
-    };
-    const hellos = [];
-    const runs = [];
-    let buffer = Buffer.alloc(0);
-    vscode.on('data', (chunk) => {
-      buffer = Buffer.concat([buffer, chunk]);
-      while (buffer.length >= 4 && buffer.length >= 4 + buffer.readUInt32LE(0)) {
-        const message = JSON.parse(buffer.subarray(4, 4 + buffer.readUInt32LE(0)).toString());
-        buffer = buffer.subarray(4 + buffer.readUInt32LE(0));
-        if (message.type === 'run.send') {
-          // The window's agent gets it.
-          runs.push(message);
-          vscode.write(
-            frame({ type: 'run.sent', req: message.req, ok: true, sentTo: 'Claude Code' }),
-          );
-          continue;
+    const helperBrowser = await puppeteer.launch({
+      executablePath: await chromePath(),
+      headless: true,
+      pipe: true,
+      enableExtensions: true,
+      userDataDir: profile,
+      args: ['--no-first-run'],
+    });
+    let vscode;
+    try {
+      const id = await helperBrowser.installExtension(extension);
+      assert(id === CHROME_EXTENSION_ID, `the manifest key gives ${id}`);
+      const helperWorker = await (
+        await helperBrowser.waitForTarget(
+          (t) => t.type() === 'service_worker' && t.url().startsWith(`chrome-extension://${id}/`),
+        )
+      ).worker();
+      // The browser starts the hub; with no VS Code window yet, it says so.
+      await until('the hub to start', () => existsSync(join(hubDir, 'hub.token')));
+      await until('the status from the helper', () =>
+        helperWorker.evaluate(() => {
+          const status = globalThis.__inkspectTest.bridgeStatus();
+          return status.via === 'hub' && status.state === 'offline' ? status : undefined;
+        }),
+      );
+      // A VS Code window connects to the hub and answers the browser's hello.
+      vscode = createConnection(join(hubDir, 'hub.sock'));
+      await new Promise((resolve) => vscode.once('connect', resolve));
+      const frame = (message) => {
+        const body = Buffer.from(JSON.stringify({ v: 1, ...message }));
+        const head = Buffer.alloc(4);
+        head.writeUInt32LE(body.length);
+        return Buffer.concat([head, body]);
+      };
+      const hellos = [];
+      const runs = [];
+      let buffer = Buffer.alloc(0);
+      vscode.on('data', (chunk) => {
+        buffer = Buffer.concat([buffer, chunk]);
+        while (buffer.length >= 4 && buffer.length >= 4 + buffer.readUInt32LE(0)) {
+          const message = JSON.parse(buffer.subarray(4, 4 + buffer.readUInt32LE(0)).toString());
+          buffer = buffer.subarray(4 + buffer.readUInt32LE(0));
+          if (message.type === 'run.send') {
+            // The window's agent gets it.
+            runs.push(message);
+            vscode.write(
+              frame({ type: 'run.sent', req: message.req, ok: true, sentTo: 'Claude Code' }),
+            );
+            continue;
+          }
+          if (message.type !== 'link') continue;
+          const inner = JSON.parse(message.data);
+          if (inner.type !== 'hello') continue;
+          hellos.push(inner);
+          const reply = (m) =>
+            vscode.write(frame({ type: 'link', browser: message.browser, data: shared.encode(m) }));
+          reply({ type: 'welcome', peer: 'VS Code (hub test)', syncBookmarks: false });
         }
-        if (message.type !== 'link') continue;
-        const inner = JSON.parse(message.data);
-        if (inner.type !== 'hello') continue;
-        hellos.push(inner);
-        const reply = (m) =>
-          vscode.write(frame({ type: 'link', browser: message.browser, data: shared.encode(m) }));
-        reply({ type: 'welcome', peer: 'VS Code (hub test)', syncBookmarks: false });
-      }
-    });
-    const token = readFileSync(join(hubDir, 'hub.token'), 'utf8');
-    vscode.write(frame({ type: 'auth', token, role: 'vscode' }));
-    // The window has a project open: captures can be saved into it.
-    const project = join(home, 'shop');
-    mkdirSync(project);
-    vscode.write(
-      frame({
-        type: 'window',
-        id: 'w1',
-        name: 'hub test',
-        folders: [project],
-        focusedAt: 1,
-        // An agent in one of the window's terminals.
-        targets: [{ id: 'terminal:1', kind: 'terminal', label: 'Claude Code', detail: 'terminal' }],
-      }),
-    );
-    const status = await until('the link through the helper', () =>
-      helperWorker.evaluate(() => {
-        const status = globalThis.__inkspectTest.bridgeStatus();
-        return status.state === 'connected' ? status : undefined;
-      }),
-    );
-    assert(status.via === 'hub' && status.peer === 'VS Code (hub test)', JSON.stringify(status));
-    // No token was needed or sent.
-    assert(hellos[0]?.token === '', JSON.stringify(hellos));
+      });
+      const token = readFileSync(join(hubDir, 'hub.token'), 'utf8');
+      vscode.write(frame({ type: 'auth', token, role: 'vscode' }));
+      // The window has a project open: captures can be saved into it.
+      const project = join(home, 'shop');
+      mkdirSync(project);
+      vscode.write(
+        frame({
+          type: 'window',
+          id: 'w1',
+          name: 'hub test',
+          folders: [project],
+          focusedAt: 1,
+          // An agent in one of the window's terminals.
+          targets: [
+            { id: 'terminal:1', kind: 'terminal', label: 'Claude Code', detail: 'terminal' },
+          ],
+        }),
+      );
+      const status = await until('the link through the helper', () =>
+        helperWorker.evaluate(() => {
+          const status = globalThis.__inkspectTest.bridgeStatus();
+          return status.state === 'connected' ? status : undefined;
+        }),
+      );
+      assert(status.via === 'hub' && status.peer === 'VS Code (hub test)', JSON.stringify(status));
+      // No token was needed or sent.
+      assert(hellos[0]?.token === '', JSON.stringify(hellos));
 
-    // A screenshot from the toolbar, saved into the project picked in its popup.
-    const page = await helperBrowser.newPage();
-    await page.goto(url);
-    await page.bringToFront();
-    const pageTab = await helperWorker.evaluate(
-      async (u) => (await chrome.tabs.query({ url: u }))[0]?.id,
-      url,
-    );
-    await helperWorker.evaluate((t) => globalThis.__inkspectTest.toggleToolbar(t), pageTab);
-    const shadowCall = (fn, ...args) =>
-      page.evaluate(
-        (source, args) => {
-          const shadow = document.querySelector('inkspect-toolbar')?.shadowRoot;
-          return shadow
-            ? new Function('shadow', 'args', `return (${source})(shadow, ...args)`)(shadow, args)
-            : undefined;
+      // A screenshot from the toolbar, saved into the project picked in its popup.
+      const page = await helperBrowser.newPage();
+      await page.goto(url);
+      await page.bringToFront();
+      const pageTab = await helperWorker.evaluate(
+        async (u) => (await chrome.tabs.query({ url: u }))[0]?.id,
+        url,
+      );
+      await helperWorker.evaluate((t) => globalThis.__inkspectTest.toggleToolbar(t), pageTab);
+      const shadowCall = (fn, ...args) =>
+        page.evaluate(
+          (source, args) => {
+            const shadow = document.querySelector('inkspect-toolbar')?.shadowRoot;
+            return shadow
+              ? new Function('shadow', 'args', `return (${source})(shadow, ...args)`)(shadow, args)
+              : undefined;
+          },
+          fn.toString(),
+          args,
+        );
+      await until('toolbar', () =>
+        shadowCall((shadow) => shadow.querySelectorAll('.bar button').length),
+      );
+      await shadowCall((shadow) =>
+        [...shadow.querySelectorAll('button')]
+          .find((b) => (b.getAttribute('aria-label') ?? '').startsWith('Screenshot'))
+          ?.click(),
+      );
+      await until('menu', () =>
+        shadowCall((shadow) => shadow.querySelectorAll('.menu-item').length),
+      );
+      const point = await shadowCall((shadow) => {
+        const r = [...shadow.querySelectorAll('.menu-item')]
+          .find((b) => b.textContent.includes('Visible area'))
+          ?.getBoundingClientRect();
+        return r && { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+      });
+      await page.mouse.click(point.x, point.y);
+      // Saved at once into the suggested project (the window's folder); the dialog says so and
+      // lists the project's agent.
+      const dialog = () => shadowCall((shadow) => shadow.querySelector('.ink-modal')?.textContent);
+      let lastDialog;
+      const offered = await until(
+        'the send dialog',
+        async () => {
+          const text = (lastDialog = await dialog());
+          return text?.includes('Claude Code') && !text.includes('Saving') ? text : undefined;
         },
-        fn.toString(),
-        args,
+        20_000,
+      ).catch((error) => {
+        console.log('    dialog:', JSON.stringify(lastDialog));
+        throw error;
+      });
+      assert(offered.includes('shop'), offered);
+      const items = join(project, '.inkspect', 'items');
+      const saved = await until('the capture in the project', () => {
+        try {
+          const [id] = readdirSync(items).filter((name) => !name.startsWith('.'));
+          return id && readdirSync(join(items, id)).sort();
+        } catch {
+          return undefined;
+        }
+      });
+      assert(
+        JSON.stringify(saved) === JSON.stringify(['capture.png', 'item.json', 'thumb.jpg']),
+        JSON.stringify(saved),
       );
-    await until('toolbar', () =>
-      shadowCall((shadow) => shadow.querySelectorAll('.bar button').length),
-    );
-    await shadowCall((shadow) =>
-      [...shadow.querySelectorAll('button')]
-        .find((b) => (b.getAttribute('aria-label') ?? '').startsWith('Screenshot'))
-        ?.click(),
-    );
-    await until('menu', () => shadowCall((shadow) => shadow.querySelectorAll('.menu-item').length));
-    const point = await shadowCall((shadow) => {
-      const r = [...shadow.querySelectorAll('.menu-item')]
-        .find((b) => b.textContent.includes('Visible area'))
-        ?.getBoundingClientRect();
-      return r && { x: r.x + r.width / 2, y: r.y + r.height / 2 };
-    });
-    await page.mouse.click(point.x, point.y);
-    // Saved at once into the suggested project (the window's folder); the dialog says so and
-    // lists the project's agent.
-    const dialog = () => shadowCall((shadow) => shadow.querySelector('.ink-modal')?.textContent);
-    let lastDialog;
-    const offered = await until(
-      'the send dialog',
-      async () => {
-        const text = (lastDialog = await dialog());
-        return text?.includes('Claude Code') && !text.includes('Saving') ? text : undefined;
-      },
-      20_000,
-    ).catch((error) => {
-      console.log('    dialog:', JSON.stringify(lastDialog));
-      throw error;
-    });
-    assert(offered.includes('shop'), offered);
-    const items = join(project, '.inkspect', 'items');
-    const saved = await until('the capture in the project', () => {
-      try {
-        const [id] = readdirSync(items).filter((name) => !name.startsWith('.'));
-        return id && readdirSync(join(items, id)).sort();
-      } catch {
-        return undefined;
-      }
-    });
-    assert(
-      JSON.stringify(saved) === JSON.stringify(['capture.png', 'item.json', 'thumb.jpg']),
-      JSON.stringify(saved),
-    );
-    // Esc: it stays saved, nothing is sent.
-    await page.keyboard.press('Escape');
-    await until('the dialog closed', async () => (await dialog()) === undefined);
-    assert(runs.length === 0, JSON.stringify(runs));
+      // Esc: it stays saved, nothing is sent.
+      await page.keyboard.press('Escape');
+      await until('the dialog closed', async () => (await dialog()) === undefined);
+      assert(runs.length === 0, JSON.stringify(runs));
 
-    // Element details: saved, then Enter hands them to the window's agent.
-    const pickPoint = await page.evaluate(() => {
-      const r = document.querySelector('#login h2').getBoundingClientRect();
-      return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
-    });
-    await shadowCall((shadow) =>
-      [...shadow.querySelectorAll('button')]
-        .find((b) => (b.getAttribute('aria-label') ?? '').startsWith('Select an element'))
-        ?.click(),
-    );
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    await page.mouse.click(pickPoint.x, pickPoint.y);
-    await until('the element in the dialog', async () => {
-      const text = await dialog();
-      return text?.includes('Element') && !text.includes('Saving') ? text : undefined;
-    });
-    await page.keyboard.press('Enter');
-    await until('the sent status', async () => (await dialog())?.includes('Sent to Claude Code'));
-    assert(runs.length === 1 && runs[0].target === 'terminal:1', JSON.stringify(runs));
-    assert(runs[0].project === project && runs[0].ids.length === 1, JSON.stringify(runs));
-    await until('the dialog closed after sending', async () => (await dialog()) === undefined);
-    await page.keyboard.press('Escape');
-
-    // The side panel: the page's project, its two captures, and their actions.
-    const panel = await helperBrowser.newPage();
-    await panel.goto(`chrome-extension://${id}/sidepanel.html`);
-    await until('the project in the side panel', () =>
-      panel.evaluate(() =>
-        document.querySelector('.sp-project .select')?.textContent.includes('shop'),
-      ),
-    );
-    const titlesIn = () =>
-      panel.evaluate(() =>
-        [...document.querySelectorAll('.saved-card-title')].map((e) => e.textContent),
+      // Element details: saved, then Enter hands them to the window's agent.
+      const pickPoint = await page.evaluate(() => {
+        const r = document.querySelector('#login h2').getBoundingClientRect();
+        return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+      });
+      await shadowCall((shadow) =>
+        [...shadow.querySelectorAll('button')]
+          .find((b) => (b.getAttribute('aria-label') ?? '').startsWith('Select an element'))
+          ?.click(),
       );
-    const cards = await until('its captures', async () => {
-      const titles = await titlesIn();
-      return titles.length === 2 ? titles : undefined;
-    });
-    assert(
-      cards.some((t) => t.startsWith('Element')),
-      JSON.stringify(cards),
-    );
-    assert(
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await page.mouse.click(pickPoint.x, pickPoint.y);
+      await until('the element in the dialog', async () => {
+        const text = await dialog();
+        return text?.includes('Element') && !text.includes('Saving') ? text : undefined;
+      });
+      await page.keyboard.press('Enter');
+      await until('the sent status', async () => (await dialog())?.includes('Sent to Claude Code'));
+      assert(runs.length === 1 && runs[0].target === 'terminal:1', JSON.stringify(runs));
+      assert(runs[0].project === project && runs[0].ids.length === 1, JSON.stringify(runs));
+      await until('the dialog closed after sending', async () => (await dialog()) === undefined);
+      await page.keyboard.press('Escape');
+
+      // The side panel: the page's project, its two captures, and their actions.
+      const panel = await helperBrowser.newPage();
+      await panel.goto(`chrome-extension://${id}/sidepanel.html`);
+      await until('the project in the side panel', () =>
+        panel.evaluate(() =>
+          document.querySelector('.sp-project .select')?.textContent.includes('shop'),
+        ),
+      );
+      const titlesIn = () =>
+        panel.evaluate(() =>
+          [...document.querySelectorAll('.saved-card-title')].map((e) => e.textContent),
+        );
+      const cards = await until('its captures', async () => {
+        const titles = await titlesIn();
+        return titles.length === 2 ? titles : undefined;
+      });
+      assert(
+        cards.some((t) => t.startsWith('Element')),
+        JSON.stringify(cards),
+      );
+      assert(
+        await panel.evaluate(() =>
+          document.querySelector('.sp-target')?.textContent.includes('Claude Code'),
+        ),
+        'no default agent shown',
+      );
+      const cardWith = (title, selector) =>
+        panel.evaluate(
+          (title, selector) =>
+            [...document.querySelectorAll('.saved-card')]
+              .find((li) => li.querySelector('.saved-card-title').textContent.startsWith(title))
+              ?.querySelector(selector)
+              ?.click(),
+          title,
+          selector,
+        );
+      // Send the screenshot from the panel: the window's agent gets it.
+      await cardWith('Screenshot', '.saved-send button');
+      await until('the send from the panel', () => runs.length === 2);
+      assert(runs[1].ids.length === 1 && runs[1].target === 'terminal:1', JSON.stringify(runs[1]));
+      await until('the sent note', () =>
+        panel.evaluate(() =>
+          document.querySelector('.sp-note')?.textContent.includes('Sent to Claude Code'),
+        ),
+      );
+      // Remove the element capture, then take it back.
+      await cardWith('Element', '[aria-label="Remove"]');
+      await until('one capture left', async () => (await titlesIn()).length === 1);
       await panel.evaluate(() =>
-        document.querySelector('.sp-target')?.textContent.includes('Claude Code'),
-      ),
-      'no default agent shown',
-    );
-    const cardWith = (title, selector) =>
-      panel.evaluate(
-        (title, selector) =>
-          [...document.querySelectorAll('.saved-card')]
-            .find((li) => li.querySelector('.saved-card-title').textContent.startsWith(title))
-            ?.querySelector(selector)
-            ?.click(),
-        title,
-        selector,
+        [...document.querySelectorAll('.saved-undo button')]
+          .find((b) => b.textContent.includes('Undo'))
+          ?.click(),
       );
-    // Send the screenshot from the panel: the window's agent gets it.
-    await cardWith('Screenshot', '.saved-send button');
-    await until('the send from the panel', () => runs.length === 2);
-    assert(runs[1].ids.length === 1 && runs[1].target === 'terminal:1', JSON.stringify(runs[1]));
-    await until('the sent note', () =>
-      panel.evaluate(() =>
-        document.querySelector('.sp-note')?.textContent.includes('Sent to Claude Code'),
-      ),
-    );
-    // Remove the element capture, then take it back.
-    await cardWith('Element', '[aria-label="Remove"]');
-    await until('one capture left', async () => (await titlesIn()).length === 1);
-    await panel.evaluate(() =>
-      [...document.querySelectorAll('.saved-undo button')]
-        .find((b) => b.textContent.includes('Undo'))
-        ?.click(),
-    );
-    await until('the capture back', async () => (await titlesIn()).length === 2);
-    // Copy puts the item on the clipboard, fetched from the helper slice by slice.
-    await helperBrowser
-      .defaultBrowserContext()
-      .overridePermissions(`chrome-extension://${id}`, ['clipboard-read', 'clipboard-write']);
-    const copiedNote = () =>
-      until('the copied note', () =>
-        panel.evaluate(() => document.querySelector('.sp-note')?.textContent === 'Copied.'),
+      await until('the capture back', async () => (await titlesIn()).length === 2);
+      // Copy puts the item on the clipboard, fetched from the helper slice by slice.
+      await helperBrowser
+        .defaultBrowserContext()
+        .overridePermissions(`chrome-extension://${id}`, ['clipboard-read', 'clipboard-write']);
+      const copiedNote = () =>
+        until('the copied note', () =>
+          panel.evaluate(() => document.querySelector('.sp-note')?.textContent === 'Copied.'),
+        );
+      await panel.evaluate(() => navigator.clipboard.writeText(''));
+      await cardWith('Element', '[aria-label="Copy"]');
+      await copiedNote();
+      const copiedText = await panel.evaluate(() => navigator.clipboard.readText());
+      assert(copiedText.includes('Element'), copiedText.slice(0, 200));
+      await cardWith('Screenshot', '[aria-label="Copy"]');
+      const copiedImage = await until('the copied screenshot', () =>
+        panel.evaluate(async () => {
+          const [item] = await navigator.clipboard.read();
+          return item?.types.includes('image/png') ? (await item.getType('image/png')).size : 0;
+        }),
       );
-    await panel.evaluate(() => navigator.clipboard.writeText(''));
-    await cardWith('Element', '[aria-label="Copy"]');
-    await copiedNote();
-    const copiedText = await panel.evaluate(() => navigator.clipboard.readText());
-    assert(copiedText.includes('Element'), copiedText.slice(0, 200));
-    await cardWith('Screenshot', '[aria-label="Copy"]');
-    const copiedImage = await until('the copied screenshot', () =>
-      panel.evaluate(async () => {
-        const [item] = await navigator.clipboard.read();
-        return item?.types.includes('image/png') ? (await item.getType('image/png')).size : 0;
-      }),
-    );
-    assert(copiedImage > 1000, `copied image: ${copiedImage} bytes`);
-    // Group both into one card, then ungroup them.
-    for (const title of ['Element', 'Screenshot']) await cardWith(title, '.saved-card-select');
-    await panel.evaluate(() =>
-      [...document.querySelectorAll('.saved-selection button')]
-        .find((b) => b.textContent.includes('Group'))
-        ?.click(),
-    );
-    await until('one group card', () =>
-      panel.evaluate(() => document.querySelectorAll('.saved-group').length === 1),
-    );
-    await panel.evaluate(() =>
-      document.querySelector('.saved-group [aria-label^="Ungroup"]')?.click(),
-    );
-    await until('two cards again', async () => (await titlesIn()).length === 2);
+      assert(copiedImage > 1000, `copied image: ${copiedImage} bytes`);
+      // Group both into one card, then ungroup them.
+      for (const title of ['Element', 'Screenshot']) await cardWith(title, '.saved-card-select');
+      await panel.evaluate(() =>
+        [...document.querySelectorAll('.saved-selection button')]
+          .find((b) => b.textContent.includes('Group'))
+          ?.click(),
+      );
+      await until('one group card', () =>
+        panel.evaluate(() => document.querySelectorAll('.saved-group').length === 1),
+      );
+      await panel.evaluate(() =>
+        document.querySelector('.saved-group [aria-label^="Ungroup"]')?.click(),
+      );
+      await until('two cards again', async () => (await titlesIn()).length === 2);
 
-    // Change project in the dialog: the capture moves (here to the Inbox).
-    await page.bringToFront();
-    await shadowCall((shadow) =>
-      [...shadow.querySelectorAll('button')]
-        .find((b) => (b.getAttribute('aria-label') ?? '').startsWith('Screenshot'))
-        ?.click(),
-    );
-    await until('menu again', () =>
-      shadowCall((shadow) => shadow.querySelectorAll('.menu-item').length),
-    );
-    await shadowCall((shadow) =>
-      [...shadow.querySelectorAll('.menu-item')]
-        .find((b) => b.textContent.includes('Visible area'))
-        ?.click(),
-    );
-    await until('the third dialog', async () => {
-      const text = await dialog();
-      return text?.includes('shop') && !text.includes('Saving') ? text : undefined;
-    });
-    const before = new Set(readdirSync(items));
-    const third = readdirSync(items).length;
-    assert(third === 3, `${third} items in shop`);
-    await shadowCall((shadow) => shadow.querySelector('.ink-modal-project .select')?.click());
-    await until('the project list', () =>
-      shadowCall((shadow) =>
-        [...shadow.querySelectorAll('.select-option')].some((o) => o.textContent.includes('Inbox')),
-      ),
-    );
-    await shadowCall((shadow) =>
-      [...shadow.querySelectorAll('.select-option')]
-        .find((o) => o.textContent.includes('Inbox'))
-        ?.click(),
-    );
-    await until('the dialog on the Inbox', async () => (await dialog())?.includes('Inbox'));
-    const inboxItems = join(home, 'data', 'inkspect', 'inbox', '.inkspect', 'items');
-    const moved = await until('the capture in the Inbox', () => {
-      try {
-        const ids = readdirSync(inboxItems);
-        return ids.length === 1 ? ids[0] : undefined;
-      } catch {
-        return undefined;
-      }
-    });
-    assert(before.has(moved) && !existsSync(join(items, moved)), 'not moved');
-    await page.keyboard.press('Escape');
-  } finally {
-    vscode?.destroy();
-    await helperBrowser.close();
-    rmSync(home, { recursive: true, force: true });
-  }
-});
+      // Change project in the dialog: the capture moves (here to the Inbox).
+      await page.bringToFront();
+      await shadowCall((shadow) =>
+        [...shadow.querySelectorAll('button')]
+          .find((b) => (b.getAttribute('aria-label') ?? '').startsWith('Screenshot'))
+          ?.click(),
+      );
+      await until('menu again', () =>
+        shadowCall((shadow) => shadow.querySelectorAll('.menu-item').length),
+      );
+      await shadowCall((shadow) =>
+        [...shadow.querySelectorAll('.menu-item')]
+          .find((b) => b.textContent.includes('Visible area'))
+          ?.click(),
+      );
+      await until('the third dialog', async () => {
+        const text = await dialog();
+        return text?.includes('shop') && !text.includes('Saving') ? text : undefined;
+      });
+      const before = new Set(readdirSync(items));
+      const third = readdirSync(items).length;
+      assert(third === 3, `${third} items in shop`);
+      await shadowCall((shadow) => shadow.querySelector('.ink-modal-project .select')?.click());
+      await until('the project list', () =>
+        shadowCall((shadow) =>
+          [...shadow.querySelectorAll('.select-option')].some((o) =>
+            o.textContent.includes('Inbox'),
+          ),
+        ),
+      );
+      await shadowCall((shadow) =>
+        [...shadow.querySelectorAll('.select-option')]
+          .find((o) => o.textContent.includes('Inbox'))
+          ?.click(),
+      );
+      await until('the dialog on the Inbox', async () => (await dialog())?.includes('Inbox'));
+      const inboxItems = join(home, 'data', 'inkspect', 'inbox', '.inkspect', 'items');
+      const moved = await until('the capture in the Inbox', () => {
+        try {
+          const ids = readdirSync(inboxItems);
+          return ids.length === 1 ? ids[0] : undefined;
+        } catch {
+          return undefined;
+        }
+      });
+      assert(before.has(moved) && !existsSync(join(items, moved)), 'not moved');
+      await page.keyboard.press('Escape');
+    } finally {
+      vscode?.destroy();
+      await helperBrowser.close();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
 
 site.close();
 linkServer.close();
