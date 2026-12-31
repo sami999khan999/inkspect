@@ -36,6 +36,7 @@ export class SendFlow implements vscode.Disposable {
   >();
   /** The last dialog offered (the integration tests read it). */
   lastOffer?: SavedOffer;
+  private preparing = 0;
   private readonly disposables: vscode.Disposable[] = [];
 
   constructor(
@@ -53,6 +54,11 @@ export class SendFlow implements vscode.Disposable {
     );
   }
 
+  /** Whether captures are still on their way to a dialog (the integration tests wait for it). */
+  get offering(): boolean {
+    return this.pending.length > 0 || this.preparing > 0;
+  }
+
   private async flush(): Promise<void> {
     // A capture taken with others (each drawing, a selection) brings its whole group.
     const items: ContextItem[] = [];
@@ -63,7 +69,8 @@ export class SendFlow implements vscode.Disposable {
     }
     if (!items.length) return;
     try {
-      const offer = await this.offer(items, items[0]!.project);
+      this.preparing++;
+      const offer = await this.offer(items, items[0]!.project).finally(() => this.preparing--);
       this.lastOffer = offer;
       if (this.show(offer)) return;
       // No browser panel: a notification with the same choice.

@@ -53,6 +53,8 @@ interface DebugState {
     group?: string;
   }[];
   agents: { id: string; kind: string; label: string }[];
+  /** Captures are still on their way to a send dialog. */
+  offering: boolean;
   /** The send dialog offered last. */
   offer?: {
     id: string;
@@ -395,8 +397,10 @@ export async function run(): Promise<void> {
         let before = (await state()).offer?.id;
         for (let quiet = 0; quiet < 3;) {
           await new Promise((resolve) => setTimeout(resolve, 250));
-          const id = (await state()).offer?.id;
-          quiet = id === before ? quiet + 1 : 0;
+          const { offer, offering } = await state();
+          const id = offer?.id;
+          // A slow machine takes longer to prepare a dialog than any fixed wait here.
+          quiet = id === before && !offering ? quiet + 1 : 0;
           before = id;
         }
         await exec('vscodeBrowser.screenshot.viewport');
