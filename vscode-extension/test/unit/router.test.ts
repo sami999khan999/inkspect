@@ -178,8 +178,13 @@ describe.skipIf(process.platform !== 'linux')('agentmux and window focus', () =>
       const socket = `inkspect-test-${process.pid}`;
       const log = join(temp(), 'agentmux-calls');
       const bin = temp();
-      // The "agent": a program named claude that echoes what it gets.
-      execFileSync('ln', ['-s', '/bin/cat', join(bin, 'claude')]);
+      // The "agent": a program named claude that echoes what it gets. A Node script,
+      // like the real one, not a link to cat: Ubuntu 26.04's cat refuses another name.
+      writeFileSync(
+        join(bin, 'claude'),
+        '#!/usr/bin/env node\nprocess.stdin.pipe(process.stdout);\n',
+      );
+      chmodSync(join(bin, 'claude'), 0o755);
       const tmux = `tmux -L ${socket} -f /dev/null`;
       await withPrograms(
         {
