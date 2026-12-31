@@ -128,7 +128,10 @@ describe.skipIf(process.platform !== 'linux')('agentmux and window focus', () =>
     try {
       await body(dir);
     } finally {
-      process.env = saved;
+      // Key by key: in a Vitest worker on Node 24.24, programs are started without the changes
+      // made to a process.env that was replaced whole.
+      for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
+      Object.assign(process.env, saved);
     }
   }
 
