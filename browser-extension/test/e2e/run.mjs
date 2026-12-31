@@ -381,9 +381,15 @@ await test('the toolbar floats over the page, and its handle drags it on a sprin
   // The page isn't moved: no margin above it, its sticky header where it was.
   assert(page.margin === '0px' && page.header === '0px', JSON.stringify(page));
   // As wide as its buttons, centered near the top.
-  const start = await settled('the toolbar in place');
-  const centered = Math.abs(start.x + start.width / 2 - page.innerWidth / 2) < 2;
-  assert(start.width < page.innerWidth - 100 && centered && start.y < 40, JSON.stringify(start));
+  // Its width can still change as it opens; it then moves to the new center, a moment later.
+  let start;
+  await until('the toolbar centered', async () => {
+    start = await settled('the toolbar in place');
+    return Math.abs(start.x + start.width / 2 - page.innerWidth / 2) < 2;
+  }).catch((error) => {
+    throw new Error(`${error.message}: ${JSON.stringify(start)}`);
+  });
+  assert(start.width < page.innerWidth - 100 && start.y < 40, JSON.stringify(start));
   // On whole pixels, and not on a layer of its own: text there would be resampled (blurry).
   const placed = await inToolbar((shadow) => {
     const style = getComputedStyle(shadow.querySelector('.float'));
